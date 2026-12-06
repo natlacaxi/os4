@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Demarre Linux+TALCO dans QEMU, teste le shell serie et (si une forme est donnee) l'affichage graphique avec capture d'ecran.
-Usage : boot_linux_qemu.py x86_64|arm64 [tablet|phone|a34]"""
+Usage : boot_linux_qemu.py x86_64|arm64 [tablet|phone|a34|iso]
+  iso : demarre out/talco-os3.iso comme un vrai PC (BIOS + GRUB + ecran VGA + souris/clavier USB)."""
 import os, re, select, socket, subprocess, sys, time
 arch = sys.argv[1] if len(sys.argv) > 1 else "x86_64"
 form = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -15,8 +16,8 @@ if os.path.exists(sock): os.remove(sock)
 size = {"tablet": (1280, 800), "phone": (720, 1560), "a34": (1080, 2340), "iso": (1024, 768)}.get(form)
 extra = " talco.dpi=420" if form == "a34" else ""
 if iso:
-    # demarrage comme sur un vrai PC : BIOS + GRUB + ecran VGA classique + souris/clavier USB
-    cmd = ["qemu-system-x86_64", "-m", "1024", "-cdrom", img, "-boot", "d", "-vga", "std", "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd"]
+    cmd = ["qemu-system-x86_64", "-m", "1024", "-cdrom", img, "-boot", "d", "-vga", "std",
+           "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd"]
 elif arch == "x86_64":
     cmd = ["qemu-system-x86_64", "-m", "512", "-cpu", "max", "-kernel", img, "-append", "console=ttyS0 panic=-1" + extra]
     if size: cmd += ["-vga", "none"]
@@ -66,9 +67,14 @@ if ok:
         p.stdin.write((c + "\r").encode()); p.stdin.flush()
         wait(b"\n", 1); time.sleep(1.5)
     wait(b"Arret", 10); time.sleep(3)
+if not ok and size:
+    screendump()                      # en cas d'echec : capture de ce que voit l'ecran (menu GRUB, erreur...)
+    time.sleep(1)
+alive = p.poll() is None
 p.kill()
 txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
 print("---- sortie serie ----"); print(txt[-6000:]); print("----------------------")
+print("QEMU encore actif a la fin :", alive, "| octets recus sur le port serie :", len(buf))
 res = [("demarrage Linux + TALCO", "[ok] pret" in txt), ("banniere", "TALCO-OS3 0.4.0" in txt),
        ("tourne sur Linux", "sur Linux" in txt), ("fichier ecrit puis relu", any(l.strip() == "salut" for l in txt.split("\n")))]
 if size:
