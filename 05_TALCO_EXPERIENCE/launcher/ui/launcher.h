@@ -24,6 +24,7 @@ int         launcher_notes_key_center(char c, int *x, int *y);
 
 /* ---- Fichiers et Reglages (donnees fournies par le systeme hote, p. ex. Android) ---- */
 enum { EV_NONE = 0, EV_FM_ENTER, EV_FM_OPEN, EV_FM_UP, EV_FM_VOLUME, EV_FM_NEWDIR, EV_FM_MENU, EV_FM_PASTE, EV_SET_ENTER, EV_SET_VOLUME, EV_SET_OPEN };
+void launcher_set_android(int on);                         /* 1 = boutons de reglages systeme et volume (Android) */
 void launcher_set_host_apps(int on);                       /* 1 = Fichiers et Reglages ont leur propre fenetre alimentee par l'hote */
 void launcher_app_opened(int idx);                         /* a appeler quand une fenetre vient de s'ouvrir (declenche EV_*_ENTER) */
 int  launcher_event(int *arg);                             /* evenement en attente pour l'hote (0 = aucun) */

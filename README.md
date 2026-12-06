@@ -35,3 +35,6 @@ Voir 16_DEVICE_SUPPORT/samsung/galaxy_a/a34/README.md ; launcher Android : 21_DO
 ## Crédits
 Police Inter, © The Inter Project Authors, licence SIL OFL 1.1 (LICENSES/OFL-Inter.txt). Régénérer l'atlas : `python3 tools/gen_font.py`.
 Le style « verre dépoli » est une inspiration générale du design mobile actuel ; icônes, fond d'écran et code sont propres à TALCO.
+
+## Systeme bootable pour PC
+`./17_BUILD_SYSTEM/image_builder/make_iso.sh` produit `out/talco-os3.iso` (apres `./01_KERNEL/linux/build_linux.sh x86_64`). Voir 21_DOCUMENTATION/users/TESTER_SUR_PC.md.

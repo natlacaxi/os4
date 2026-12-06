@@ -4,21 +4,27 @@ Usage : boot_linux_qemu.py x86_64|arm64 [tablet|phone|a34]"""
 import os, re, select, socket, subprocess, sys, time
 arch = sys.argv[1] if len(sys.argv) > 1 else "x86_64"
 form = sys.argv[2] if len(sys.argv) > 2 else ""
-img = f"build/talco-linux-{arch}.img"
+iso = form == "iso"
+img = "out/talco-os3.iso" if iso else f"build/talco-linux-{arch}.img"
 if not os.path.exists(img):
     print("FAIL: image absente", img); sys.exit(1)
 os.makedirs("out", exist_ok=True)
 sock = f"/tmp/talco-mon-{arch}-{form or 'serial'}.sock"
 shot = os.path.abspath(f"out/screen-{arch}-{form}.ppm")
 if os.path.exists(sock): os.remove(sock)
-size = {"tablet": (1280, 800), "phone": (720, 1560), "a34": (1080, 2340)}.get(form)
+size = {"tablet": (1280, 800), "phone": (720, 1560), "a34": (1080, 2340), "iso": (1024, 768)}.get(form)
 extra = " talco.dpi=420" if form == "a34" else ""
-if arch == "x86_64":
+if iso:
+    # demarrage comme sur un vrai PC : BIOS + GRUB + ecran VGA classique + souris/clavier USB
+    cmd = ["qemu-system-x86_64", "-m", "1024", "-cdrom", img, "-boot", "d", "-vga", "std", "-device", "qemu-xhci", "-device", "usb-tablet", "-device", "usb-kbd"]
+elif arch == "x86_64":
     cmd = ["qemu-system-x86_64", "-m", "512", "-cpu", "max", "-kernel", img, "-append", "console=ttyS0 panic=-1" + extra]
     if size: cmd += ["-vga", "none"]
 else:
     cmd = ["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a57", "-m", "512", "-kernel", img, "-append", "console=ttyAMA0 panic=-1" + extra]
-if size:
+if iso:
+    cmd += ["-display", "none", "-serial", "stdio", "-monitor", f"unix:{sock},server,nowait"]
+elif size:
     cmd += ["-device", f"virtio-gpu-pci,edid=on,xres={size[0]},yres={size[1]}", "-device", "virtio-tablet-pci",
             "-display", "none", "-serial", "stdio", "-monitor", f"unix:{sock},server,nowait"]
 else:
@@ -67,7 +73,8 @@ res = [("demarrage Linux + TALCO", "[ok] pret" in txt), ("banniere", "TALCO-OS3 
        ("tourne sur Linux", "sur Linux" in txt), ("fichier ecrit puis relu", any(l.strip() == "salut" for l in txt.split("\n")))]
 if size:
     want = "tablette" if form == "tablet" else "telephone"
-    res.append((f"ecran detecte ({want})", f"talco-ui: ecran {size[0]}x{size[1]}, {want}" in txt))
+    if iso: res.append(("ecran detecte (demarrage BIOS + GRUB comme un vrai PC)", "talco-ui: ecran" in txt))
+    else: res.append((f"ecran detecte ({want})", f"talco-ui: ecran {size[0]}x{size[1]}, {want}" in txt))
     good = False
     if os.path.exists(shot) and os.path.getsize(shot) > 0:
         try:

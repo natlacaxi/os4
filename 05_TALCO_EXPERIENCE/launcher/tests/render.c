@@ -64,7 +64,7 @@ static int mgr_tests(void)
 {
     int bad = 0, ev, arg, x, y;
 #define CK(c) do { if (!(c)) { printf("ECHEC ligne %d : %s\n", __LINE__, #c); bad++; } } while (0)
-    launcher_set_host_apps(1);
+    launcher_set_host_apps(1); launcher_set_android(1);
     CK(launcher_app_internal(6) && launcher_app_internal(13));
     launcher_app_opened(6); ev = launcher_event(&arg); CK(ev == EV_FM_ENTER);
     launcher_fm_set_volumes("Stockage interne\t128000000000\t41500000000\nCarte SD\t64000000000\t12300000000\n", 1);
@@ -115,7 +115,7 @@ static int mgr_tests(void)
     launcher_render(&f, 420, 9, 41, 78, 13);
     ppm("settings.ppm", &f); free(f.px);
     printf("fichiers et reglages : %s\n", bad ? "ECHEC" : "OK (tri, defilement, evenements, reglages)");
-    launcher_set_host_apps(0);
+    launcher_set_host_apps(0); launcher_set_android(0);
     return bad;
 }
 int main(void)

@@ -4,7 +4,7 @@
 #include <string.h>
 #include "launcher.h"
 
-static int dpi_, host_apps;
+static int dpi_, host_apps, android_;
 void bg_ready_reset(void);
 static void kstrcpy_(char *d, const char *s, int cap) { int i = 0; for (; s[i] && i < cap - 1; i++) d[i] = s[i]; d[i] = 0; }
 static void kstrcat_(char *d, const char *s, int cap) { int n = 0; while (d[n]) n++; kstrcpy_(d + n, s, cap - n); }
@@ -442,6 +442,7 @@ void launcher_app_window(fb_t *f, int dpi, int idx)
 
 /* 1 si l'app a sa propre fenetre dans TALCO (Calc, Notes), 0 si elle doit etre ouverte par le systeme hote (Android) */
 void launcher_set_host_apps(int on) { host_apps = on; }
+void launcher_set_android(int on) { android_ = on; }
 int launcher_app_internal(int idx)
 {
     if (idx < 0 || idx >= NAPPS) return 0;
@@ -819,6 +820,7 @@ static void sc_window(fb_t *f, int idx)
         }
         yy += rh + D(8);
     }
+    if (android_ || sc_vol >= 0) {
     yy += D(10); sc_header(f, x + pad, yy, "SON"); yy += D(24);
     fb_rrect(f, x + pad, yy, cw, D(72), D(16), ARGB(34, 255, 255, 255));
     fb_text(f, x + pad + D(16), yy + D(13), "Volume multimédia", D(14), ARGB(175, 255, 255, 255));
@@ -830,6 +832,8 @@ static void sc_window(fb_t *f, int idx)
         fb_rrect_grad(f, sl_x, sl_y + sl_h / 2 - D(4), kx - sl_x < D(8) ? D(8) : kx - sl_x, D(8), D(4), ARGB(255, 120, 138, 255), ARGB(255, 70, 86, 240));
         fb_shadow(f, kx - D(11), sl_y + sl_h / 2 - D(11) + D(2), D(22), D(22), D(11), D(4), 90); fb_disc(f, (float)kx, (float)(sl_y + sl_h / 2), (float)D(11), WHITE); }
     yy += D(72) + D(18);
+    }
+    if (android_) {
     sc_header(f, x + pad, yy, "RÉGLAGES ANDROID"); yy += D(24);
     sb_w = (cw - gap) / 2; sb_h = D(50);
     for (int i = 0; i < 10; i++) {
@@ -839,6 +843,7 @@ static void sc_window(fb_t *f, int idx)
         ctext(f, sb_x[i] + sb_w / 2, sb_y[i] + sb_h / 2, sc_btn[i], D(15), WHITE);
     }
     yy += 5 * (sb_h + gap) + D(8);
+    }
     sc_total = yy + sc_scroll - sc_top;
     fb_clip_clear(f);
     if (maxs > 0) { int th = viewh * viewh / sc_total; if (th < D(24)) th = D(24); fb_rrect(f, x + w - D(7), sc_top + (viewh - th) * sc_scroll / maxs, D(3), th, D(2), ARGB(110, 255, 255, 255)); }
@@ -847,6 +852,7 @@ static void sc_window(fb_t *f, int idx)
 static void sc_tap(int x, int y)
 {
     if (y < sc_top || y >= sc_bot) return;
+    if (!android_) return;
     for (int i = 0; i < 10; i++) if (in_rect(x, y, sb_x[i], sb_y[i], sb_w, sb_h)) { post(EV_SET_OPEN, i); return; }
     if (in_rect(x, y - 0, sl_x - D(14), sl_y - D(6), sl_w + D(28), sl_h + D(12))) {
         int pc = (x - sl_x) * 100 / sl_w; if (pc < 0) pc = 0; if (pc > 100) pc = 100;

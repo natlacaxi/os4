@@ -32,7 +32,7 @@ $CC -O2 -static -Wall -Wextra -I"$K/include" -DTALCO_LINUX -o talco-init \
   "$K/core/kstring.c" "$K/core/console.c" "$K/core/heap.c" "$K/core/ramfs.c" "$K/core/shell.c" "$K/core/kmain.c" \
   "$K/arch/linux/hal_linux.c"
 UI="$ROOT/05_TALCO_EXPERIENCE/launcher/ui"
-$CC -O2 -static -Wall -Wextra -I"$UI" -o talco-ui "$UI/talco_ui.c" "$UI/gfx.c" "$UI/launcher.c"
+$CC -O2 -static -Wall -Wextra -I"$UI" -o talco-ui "$UI/talco_ui.c" "$UI/gfx.c" "$UI/launcher.c" "$UI/host_linux.c"
 cat > initramfs.list <<LIST
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -53,6 +53,10 @@ ARCH=$KARCH scripts/kconfig/merge_config.sh -m .config "$ROOT/01_KERNEL/configur
 scripts/config --set-str INITRAMFS_SOURCE "$WORK/initramfs.list"
 "${MK[@]}" olddefconfig
 echo "== Options ecran/tactile retenues :"
+if [ "$ARCH" = "x86_64" ]; then
+  grep -E "^CONFIG_(EFI_STUB|SYSFB_SIMPLEFB|DRM_SIMPLEDRM|USB_XHCI_HCD|USB_HID|SATA_AHCI|NTFS3_FS|VFAT_FS|EXT4_FS|ISO9660_FS)=" .config || true
+  for o in DRM_SIMPLEDRM USB_HID USB_XHCI_HCD; do grep -q "^CONFIG_$o=y" .config || echo "AVERTISSEMENT : CONFIG_$o non active (materiel PC reel limite)"; done
+fi
 grep -E "^CONFIG_(FB|VT|DRM|DRM_KMS_HELPER|DRM_FBDEV_EMULATION|DRM_VIRTIO_GPU|VIRTIO_PCI|VIRTIO_INPUT|INPUT_EVDEV)=" .config || true
 for o in DRM_VIRTIO_GPU DRM_FBDEV_EMULATION FB VIRTIO_INPUT; do
   grep -q "^CONFIG_$o=y" .config || { echo "ERREUR : CONFIG_$o non active apres olddefconfig"; exit 1; }

@@ -9,7 +9,7 @@ static int app = -1, last_arg;
 
 #define JF(name) Java_com_talco_os_TalcoView_##name
 
-JNIEXPORT void JNICALL JF(nativeInit)(JNIEnv *e, jobject o) { (void)e; (void)o; launcher_set_host_apps(1); }
+JNIEXPORT void JNICALL JF(nativeInit)(JNIEnv *e, jobject o) { (void)e; (void)o; launcher_set_host_apps(1); launcher_set_android(1); }
 
 JNIEXPORT void JNICALL JF(nativeRender)(JNIEnv *e, jobject o, jintArray arr, jint w, jint h, jint dpi, jint bat)
 {

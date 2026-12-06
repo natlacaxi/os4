@@ -31,3 +31,6 @@
 - Launcher Android : Fichiers (volumes interne/SD, tri nom/taille/date/type, défilement, renommer/copier/déplacer/supprimer, nouveau dossier) et Réglages (état de l'appareil, SIM, volume, raccourcis système).
 
 - APK : bibliotheque native aussi en x86_64 (emulateur Android Studio sur PC). Scripts QEMU pour PC et guide TESTER_SUR_PC.md.
+
+## 0.5.1
+- Vrai systeme bootable : image ISO (BIOS + UEFI) = noyau Linux + TALCO. Souris, pave tactile, ecran tactile, clavier ; Fichiers lit les disques du PC en lecture seule (FAT, NTFS, ext4, exFAT, USB) ; Reglages affiche l'etat de la machine.

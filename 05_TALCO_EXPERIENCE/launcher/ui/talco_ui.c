@@ -16,8 +16,13 @@
 #include <drm/drm_mode.h>
 #include <stdint.h>
 #include "launcher.h"
+#include "host_linux.h"
 
-static int dpi_for(int w, int h) { return h > w ? 320 : 200; }
+static int dpi_for(int w, int h)
+{
+    if (h > w) return 320;                               /* portrait : telephone */
+    int d = h * 2 / 9; return d < 140 ? 140 : d > 400 ? 400 : d;   /* paysage : tablette / PC, ~720 dp de haut */
+}
 /* densite imposee par la ligne de commande du noyau : talco.dpi=420 (utile pour un vrai telephone) */
 static int cmdline_dpi(void)
 {
@@ -48,28 +53,6 @@ static int render_file(const char *path, int w, int h, int app, const char *keys
     fclose(o);
     return 0;
 }
-
-#define MAXDEV 16
-static int ifd[MAXDEV], imin_x[MAXDEV], imax_x[MAXDEV], imin_y[MAXDEV], imax_y[MAXDEV], icur_x[MAXDEV], icur_y[MAXDEV], n_in;
-
-static void scan_inputs(void)
-{
-    char p[32];
-    for (int i = 0; i < 32 && n_in < MAXDEV; i++) {
-        snprintf(p, sizeof p, "/dev/input/event%d", i);
-        int already = 0;
-        int fd = open(p, O_RDONLY | O_NONBLOCK);
-        if (fd < 0) continue;
-        unsigned long ev[(EV_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
-        ioctl(fd, EVIOCGBIT(0, sizeof ev), ev);
-        struct input_absinfo ax, ay;
-        if (!(ev[0] & (1UL << EV_ABS)) || ioctl(fd, EVIOCGABS(ABS_X), &ax) < 0 || ioctl(fd, EVIOCGABS(ABS_Y), &ay) < 0) { close(fd); continue; }
-        for (int k = 0; k < n_in; k++) already |= 0;
-        ifd[n_in] = fd; imin_x[n_in] = ax.minimum; imax_x[n_in] = ax.maximum;
-        imin_y[n_in] = ay.minimum; imax_y[n_in] = ay.maximum; n_in++;
-    }
-}
-
 
 /* ===== Rendu 1 : DRM/KMS, 2 tampons + page flip synchronise sur le vblank (methode recommandee) ===== */
 #define P64(p) ((unsigned long long)(uintptr_t)(p))
@@ -172,12 +155,153 @@ static void fbdev_present(const unsigned *px)
     }
 }
 
+
+/* ===== Entrees : ecran tactile, souris, pave tactile, clavier (evdev) ===== */
+#define MAXDEV 24
+enum { R_ABS = 1, R_REL = 2, R_PAD = 4, R_KBD = 8 };
+static struct { int fd, num, roles, minx, maxx, miny, maxy, lx, ly, have_last, finger, dbl, tdown, tx, ty; long long tms; } dv[MAXDEV];
+static int n_dv;
+static int px, py, W_, H_, shift_down, azerty = 1, show_cursor;
+static int app = -1, redraw, cursor_dirty;
+static int pressed, moved, long_fired, press_y, last_y;
+static long long press_ms;
+
+static long long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+#define LONGS(n) (((n) + 8 * sizeof(long) - 1) / (8 * sizeof(long)))
+static int tbit(int b, const unsigned long *a) { return (int)((a[b / (8 * sizeof(long))] >> (b % (8 * sizeof(long)))) & 1UL); }
+
+static void scan_inputs(void)
+{
+    char p[40];
+    for (int i = 0; i < 32 && n_dv < MAXDEV; i++) {
+        int have = 0; for (int k = 0; k < n_dv; k++) if (dv[k].num == i) have = 1;
+        if (have) continue;
+        snprintf(p, sizeof p, "/dev/input/event%d", i);
+        int fd = open(p, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        unsigned long evb[LONGS(EV_MAX + 1)] = {0}, keyb[LONGS(KEY_MAX + 1)] = {0};
+        ioctl(fd, EVIOCGBIT(0, sizeof evb), evb); ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keyb), keyb);
+        int roles = 0; struct input_absinfo ax = {0}, ay = {0};
+        if (tbit(EV_KEY, evb) && tbit(KEY_A, keyb) && tbit(KEY_ENTER, keyb)) roles |= R_KBD;
+        if (tbit(EV_REL, evb) && tbit(BTN_LEFT, keyb)) roles |= R_REL;
+        if (tbit(EV_ABS, evb) && ioctl(fd, EVIOCGABS(ABS_X), &ax) >= 0 && ioctl(fd, EVIOCGABS(ABS_Y), &ay) >= 0 && ax.maximum > ax.minimum)
+            roles |= tbit(BTN_TOOL_FINGER, keyb) ? R_PAD : R_ABS;
+        if (!roles) { close(fd); continue; }
+        dv[n_dv].fd = fd; dv[n_dv].num = i; dv[n_dv].roles = roles;
+        dv[n_dv].minx = ax.minimum; dv[n_dv].maxx = ax.maximum; dv[n_dv].miny = ay.minimum; dv[n_dv].maxy = ay.maximum;
+        if (roles & (R_REL | R_PAD)) show_cursor = 1;
+        n_dv++;
+    }
+}
+
+static void drain_events(void)
+{
+    for (int ev; (ev = 0, 1);) { int arg; ev = launcher_event(&arg); if (!ev) break; host_event(ev, arg); redraw = 1; }
+}
+static void do_tap(int x, int y)
+{
+    if (app >= 0) { if (!launcher_app_tap(x, y, app)) app = -1; }
+    else { int i = launcher_hit(x, y); if (i >= 0) { app = i; if (launcher_app_internal(i)) launcher_app_opened(i); } }
+    drain_events(); redraw = 1;
+}
+static void ptr_press(void) { pressed = 1; moved = 0; long_fired = 0; press_y = last_y = py; press_ms = now_ms(); }
+static void ptr_move(void)
+{
+    cursor_dirty = 1;
+    if (!pressed) return;
+    if (!moved && abs(py - press_y) > H_ / 70 + 6) moved = 1;
+    if (moved && app >= 0) { launcher_scroll(app, last_y - py); redraw = 1; }
+    last_y = py;
+}
+static void ptr_release(void)
+{
+    if (pressed && !moved && !long_fired) do_tap(px, py);
+    pressed = 0;
+}
+static void clampp(void) { if (px < 0) px = 0; if (py < 0) py = 0; if (px >= W_) px = W_ - 1; if (py >= H_) py = H_ - 1; }
+
+/* touches -> caracteres (disposition AZERTY par defaut ; talco.kbd=qwerty pour QWERTY) */
+static char key_char(int code, int shift)
+{
+    static const char qw[] = "\0\0" "1234567890-=\b\t" "qwertyuiop[]\n\0" "asdfghjkl;'`\0\\" "zxcvbnm,./\0*\0 ";
+    if (code < 0 || code >= (int)sizeof qw - 1) return 0;
+    char c = qw[code];
+    if (!c) return 0;
+    if (azerty) { switch (c) { case 'a': c = 'q'; break; case 'q': c = 'a'; break; case 'z': c = 'w'; break; case 'w': c = 'z'; break; case ';': c = 'm'; break; case 'm': c = ','; break; case ',': c = ';'; break; case '.': c = ':'; shift = 0; break; } }
+    if (shift && c >= 'a' && c <= 'z') c = (char)(c - 32);
+    return c;
+}
+static void key_event(int code, int value)
+{
+    if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) { shift_down = value != 0; return; }
+    if (value == 0) return;
+    if (code == KEY_ESC) { if (app >= 0) { app = -1; redraw = 1; } return; }
+    if (app < 0) return;
+    const char *nm = launcher_app_name(app); char c = key_char(code, shift_down);
+    if (!strcmp(nm, "Notes")) {
+        if (code == KEY_BACKSPACE) { notes_press('<'); redraw = 1; }
+        else if (code == KEY_ENTER || code == KEY_KPENTER) { notes_press('\n'); redraw = 1; }
+        else if (c && c != '\t' && c != '\b') { notes_press(c); redraw = 1; }
+    } else if (!strcmp(nm, "Calc")) {
+        if (c >= '0' && c <= '9') calc_press(c);
+        else if (code == KEY_DOT || code == KEY_KPDOT || c == ',' || c == ':') calc_press('.');
+        else if (code == KEY_KPPLUS) calc_press('+'); else if (code == KEY_KPMINUS || code == KEY_MINUS) calc_press('-');
+        else if (code == KEY_KPASTERISK) calc_press('*'); else if (code == KEY_KPSLASH || code == KEY_SLASH) calc_press('/');
+        else if (code == KEY_ENTER || code == KEY_KPENTER || code == KEY_EQUAL) calc_press('=');
+        else if (code == KEY_BACKSPACE || code == KEY_DELETE || c == 'c') calc_press('C');
+        redraw = 1;
+    }
+}
+static void handle_ev(int d, const struct input_event *e)
+{
+    int roles = dv[d].roles;
+    if (e->type == EV_KEY) {
+        if ((roles & R_KBD) && e->code < 0x100 && e->code != BTN_LEFT) key_event(e->code, e->value);
+        if (e->code == BTN_LEFT && (roles & (R_ABS | R_REL | R_PAD))) { if (e->value == 1) ptr_press(); else if (e->value == 0) ptr_release(); }
+        if (e->code == BTN_TOUCH && (roles & R_ABS)) { if (e->value == 1) ptr_press(); else ptr_release(); }
+        if (roles & R_PAD) {
+            if (e->code == BTN_TOUCH) { dv[d].finger = e->value; dv[d].have_last = 0; if (e->value) { dv[d].tms = now_ms(); dv[d].tdown = 1; dv[d].tx = px; dv[d].ty = py; }
+                else if (dv[d].tdown && now_ms() - dv[d].tms < 260 && abs(px - dv[d].tx) < 12 && abs(py - dv[d].ty) < 12 && !dv[d].dbl) { ptr_press(); ptr_release(); } }
+            if (e->code == BTN_TOOL_DOUBLETAP) dv[d].dbl = e->value;
+        }
+    } else if (e->type == EV_REL && (roles & R_REL)) {
+        if (e->code == REL_X) { px += e->value * W_ / 1024; clampp(); ptr_move(); }
+        else if (e->code == REL_Y) { py += e->value * W_ / 1024; clampp(); ptr_move(); }
+        else if (e->code == REL_WHEEL && app >= 0) { launcher_scroll(app, -e->value * (H_ / 14)); redraw = 1; }
+    } else if (e->type == EV_ABS && (roles & R_ABS)) {
+        if (e->code == ABS_X) { px = (int)((long)(e->value - dv[d].minx) * W_ / (dv[d].maxx - dv[d].minx + 1)); ptr_move(); }
+        else if (e->code == ABS_Y) { py = (int)((long)(e->value - dv[d].miny) * H_ / (dv[d].maxy - dv[d].miny + 1)); ptr_move(); }
+    } else if (e->type == EV_ABS && (roles & R_PAD) && (e->code == ABS_X || e->code == ABS_Y)) {
+        if (e->code == ABS_X) { if (dv[d].have_last == 2 || dv[d].have_last == 3) { int dx = (e->value - dv[d].lx) * W_ * 2 / (dv[d].maxx - dv[d].minx + 1); if (!dv[d].dbl) { px += dx; clampp(); ptr_move(); } } dv[d].lx = e->value; dv[d].have_last |= 1; }
+        else { if (dv[d].have_last & 1) { int dy = (e->value - dv[d].ly) * H_ * 2 / (dv[d].maxy - dv[d].miny + 1);
+                if (dv[d].dbl) { if (app >= 0) { launcher_scroll(app, -dy); redraw = 1; } } else if (dv[d].have_last & 2) { py += dy; clampp(); ptr_move(); } }
+               dv[d].ly = e->value; dv[d].have_last |= 2; }
+    }
+}
+
+/* fleche de souris dessinee par-dessus l'image (jamais dans le cache du launcher) */
+static void draw_cursor(fb_t *t, int x, int y, int s)
+{
+    float k = (float)s;
+    fb_tri(t, (float)x - 1.5f, (float)y - 1.5f, (float)x - 1.5f, (float)y + 1.30f * k, (float)x + 0.95f * k, (float)y + 0.88f * k, ARGB(230, 0, 0, 0));
+    fb_tri(t, (float)x, (float)y, (float)x, (float)y + 1.15f * k, (float)x + 0.78f * k, (float)y + 0.80f * k, ARGB(255, 255, 255, 255));
+    fb_tri(t, (float)x + 0.3f * k, (float)y + 0.85f * k, (float)x + 0.62f * k, (float)y + 0.70f * k, (float)x + 0.92f * k, (float)y + 1.45f * k, ARGB(230, 0, 0, 0));
+}
+
 int main(int argc, char **argv)
 {
     setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);     /* heure de Paris, sans base de fuseaux */
     tzset();
     if (argc >= 5 && !strcmp(argv[1], "--render"))
         return render_file(argv[2], atoi(argv[3]), atoi(argv[4]), argc > 5 ? atoi(argv[5]) : -1, argc > 6 ? argv[6] : 0);
+    if (argc >= 6 && !strcmp(argv[1], "--render-host")) {      /* test hote : Fichiers / Reglages alimentes par le vrai systeme */
+        int w = atoi(argv[3]), h = atoi(argv[4]), a = atoi(argv[5]);
+        host_init(w, h); if (argc > 6) host_set_root(argv[6]);
+        launcher_app_opened(a);
+        for (int ev, arg; (ev = launcher_event(&arg));) host_event(ev, arg);
+        return render_file(argv[2], w, h, a, 0);
+    }
+    char kb[16] = ""; { char b[2048] = {0}; FILE *f = fopen("/proc/cmdline", "r"); if (f) { size_t n = fread(b, 1, sizeof b - 1, f); (void)n; fclose(f); } char *p = strstr(b, "talco.kbd="); if (p) { sscanf(p + 10, "%15s", kb); azerty = strcmp(kb, "qwerty") != 0; } }
 
     int mode = 0, W = 0, H = 0;                          /* 1 = DRM/KMS, 2 = fbdev */
     for (int i = 0; i < 30 && !mode; i++) {
@@ -192,33 +316,38 @@ int main(int argc, char **argv)
             ui_form_factor(W, H, dpi) == FF_TABLET ? "tablette" : "telephone", dpi, mode == 1 ? "drm" : "fbdev");
     int tty = open("/dev/tty0", O_WRONLY);                 /* cache le curseur texte de la console */
     if (tty >= 0) { (void)!write(tty, "\033[?25l", 6); close(tty); }
+    W_ = W; H_ = H; px = W / 2; py = H / 2;
+    host_init(W, H);
     fb_t f = { .px = calloc((size_t)W * H, 4), .w = W, .h = H };
-    int app = -1, lastmin = -1, first = 1;
+    u32 *tmp = calloc((size_t)W * H, 4);
+    int lastmin = -1, first = 1; long long scan_ms = 0;
 
     for (;;) {
         time_t t = time(0); struct tm *tm = localtime(&t);
-        int redraw = first || (tm && tm->tm_min != lastmin);
+        redraw = redraw || first || (tm && tm->tm_min != lastmin);
         if (tm) lastmin = tm->tm_min;
-        if (!n_in) scan_inputs();
+        if (now_ms() - scan_ms > 2000) { scan_inputs(); scan_ms = now_ms(); }
         struct pollfd pf[MAXDEV];
-        for (int i = 0; i < n_in; i++) { pf[i].fd = ifd[i]; pf[i].events = POLLIN; }
-        if (n_in) poll(pf, (nfds_t)n_in, 1000); else sleep(1);
-        for (int i = 0; i < n_in; i++) {
+        for (int i = 0; i < n_dv; i++) { pf[i].fd = dv[i].fd; pf[i].events = POLLIN; }
+        if (n_dv) poll(pf, (nfds_t)n_dv, 250); else usleep(250000);
+        for (int i = 0; i < n_dv; i++) {
             struct input_event e;
-            while (read(ifd[i], &e, sizeof e) == (ssize_t)sizeof e) {
-                if (e.type == EV_ABS && e.code == ABS_X) icur_x[i] = (int)((long)(e.value - imin_x[i]) * W / (imax_x[i] - imin_x[i] + 1));
-                if (e.type == EV_ABS && e.code == ABS_Y) icur_y[i] = (int)((long)(e.value - imin_y[i]) * H / (imax_y[i] - imin_y[i] + 1));
-                if (e.type == EV_KEY && (e.code == BTN_LEFT || e.code == BTN_TOUCH) && e.value == 1) {
-                    if (app >= 0) { if (!launcher_app_tap(icur_x[i], icur_y[i], app)) app = -1; }
-                    else app = launcher_hit(icur_x[i], icur_y[i]);
-                    redraw = 1;
-                }
-            }
+            while (read(dv[i].fd, &e, sizeof e) == (ssize_t)sizeof e) handle_ev(i, &e);
+        }
+        if (pressed && !moved && !long_fired && now_ms() - press_ms > 450 && app >= 0) {       /* appui long */
+            if (launcher_long_press(px, py, app)) { long_fired = 1; drain_events(); }
         }
         if (redraw) {
-            first = 0;
-            compose(&f, dpi, app);
-            if (mode == 1) drm_present(f.px); else fbdev_present(f.px);
+            first = 0; redraw = 0;
+            time_t t2 = time(0); struct tm *m = localtime(&t2);
+            launcher_render(&f, dpi, m ? m->tm_hour : 9, m ? m->tm_min : 41, 78, app);
+            cursor_dirty = 1;
+        }
+        if (cursor_dirty) {
+            cursor_dirty = 0;
+            const u32 *src = f.px;
+            if (show_cursor) { memcpy(tmp, f.px, (size_t)W * H * 4); fb_t o = { .px = tmp, .w = W, .h = H }; draw_cursor(&o, px, py, H / 40 < 14 ? 14 : H / 40); src = tmp; }
+            if (mode == 1) drm_present(src); else fbdev_present(src);
         }
     }
 }
